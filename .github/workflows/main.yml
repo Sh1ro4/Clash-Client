@@ -1,0 +1,89 @@
+name: Build macOS client
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      bundle_base:
+        description: 'Bundle identifier family(留空 = 仓库默认)'
+        required: false
+        default: ''
+
+concurrency:
+  group: build-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 180
+    env:
+      GOTOOLCHAIN: auto
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Show / pick Xcode
+        run: |
+          ls /Applications | grep -i xcode
+          # 若镜像装有 Xcode 27+(README 要求的最低版本),优先选用它
+          best=''
+          for x in /Applications/Xcode*.app; do
+            v=$("$x/Contents/Developer/usr/bin/xcodebuild" -version | awk 'NR==1{print $2}')
+            major=${v%%.*}
+            if [ "${major:-0}" -ge 27 ]; then best="$x"; fi
+          done
+          if [ -n "$best" ]; then sudo xcode-select -s "$best/Contents/Developer"; fi
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Python venv + PyYAML
+        run: |
+          python3 -m venv .build/python-env
+          .build/python-env/bin/python3 -m pip install PyYAML
+
+      # 拉取锁定的内核与 Adapter 源码,用 gomobile 从源码构建 Clash.xcframework
+      - name: Bootstrap
+        run: .build/python-env/bin/python3 scripts/bootstrap.py
+
+      # 生成 Xcode 工程并编译通用版 clash-cli
+      - name: Configure
+        run: |
+          args=''
+          if [ -n "$BUNDLE_BASE" ]; then args="--bundle-base $BUNDLE_BASE"; fi
+          .build/python-env/bin/python3 scripts/configure.py $args
+        env:
+          BUNDLE_BASE: ${{ inputs.bundle_base }}
+
+      # 未签名 Release 编译(仅验证编译;见 README "Sign your own build")
+      - name: Build ClashmacOS
+        run: |
+          xcodebuild -project apple/ClashClient/ClashClient.xcodeproj \
+            -scheme ClashmacOS \
+            -configuration Release \
+            -destination 'platform=macOS' \
+            -derivedDataPath .build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO build
+
+      - name: Package
+        run: |
+          app=$(find .build/DerivedData/Build/Products -maxdepth 2 -name '*.app' | head -n 1)
+          echo "App bundle: $app"
+          cd "$(dirname "$app")"
+          zip -qry "$RUNNER_TEMP/Clash-macOS-unsigned.zip" "$(basename "$app")"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clash-macOS-unsigned
+          path: ${{ runner.temp }}/Clash-macOS-unsigned.zip
+          retention-days: 14
