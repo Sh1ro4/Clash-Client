@@ -1,5 +1,6 @@
 name: Build macOS client
 
+# 手动触发时可填写自己的 bundle 标识族(如 com.yourname.clash),留空用仓库默认 org.example.clash
 on:
   push:
     branches: [main, master]
@@ -9,6 +10,10 @@ on:
         description: 'Bundle identifier family(留空 = 仓库默认)'
         required: false
         default: ''
+  schedule:
+    # 北京时间 11:23 / 21:23 各自动尝试一次,抢到机器即成功;构建成功后可删除这两行
+    - cron: '23 3 * * *'
+    - cron: '23 13 * * *'
 
 concurrency:
   group: build-mac-${{ github.ref }}
@@ -19,7 +24,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     env:
-      GOTOOLCHAIN: auto
+      GOTOOLCHAIN: auto # 内核绑定模块会自动选中锁定的 Go 1.26.12 工具链
     steps:
       - name: Checkout
         uses: actions/checkout@v4
